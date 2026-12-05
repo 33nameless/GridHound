@@ -33,13 +33,15 @@ namespace ObjectDetectTrackApp.ViewModels
         [ObservableProperty] private bool exportInputsEnabled = true;
         private readonly SelectionExportTimeline _exportTimeline = new();
         private sealed record ExportSettings(bool Tracking, bool PersonOnly, float Confidence, float Low,
-            float Nms, bool Active, HighlightMode Highlight, bool Roi, bool RoiEveryFrame, SelectionExportTimeline.Replay Selection);
+            float Nms, bool Active, HighlightMode Highlight, bool Roi, bool RoiEveryFrame, string Model, SelectionExportTimeline.Replay Selection);
         private ExportSettings CaptureExportSettings()
         {
+            if(_modelSwitching || _detectorService==null)
+                throw new InvalidOperationException("Дождись загрузки модели перед экспортом.");
             if((int)HlMode!=0 && !_detectorService.IsSegModel)
                 throw new InvalidOperationException("Режим контура/маски ещё не применён: дождись загрузки seg-модели или выбери боксы и повтори экспорт.");
             lock(_selLock) return new(EnableTracking,FilterPersonOnly,ConfidenceThreshold,ContinuationThreshold,
-                NmsThreshold,ActiveReacquisition,HlMode,EnableRoi,RoiEveryFrame,_exportTimeline.Snapshot());
+                NmsThreshold,ActiveReacquisition,HlMode,EnableRoi,RoiEveryFrame,Path.GetFileName(_loadedModelPath),_exportTimeline.Snapshot());
         }
         private List<Detection> DetectForExport(Mat raw,ExportSettings settings,bool video,
             RoiSchedule schedule,int frame,double seconds)
@@ -343,12 +345,81 @@ namespace ObjectDetectTrackApp.ViewModels
             _logService.Info("✓ Application initialized");
         }
 
-        private HighlightMode HlMode =>
-            (HighlightMode)Math.Max(0, Math.Min(3, HighlightModeIndex));
-
+        private int _appliedHighlightMode;
+        private string _loadedModelPath="";
+        private bool _modelSwitching, _restoringHighlight;
+        [ObservableProperty] private string activeModelInfo="Модель: не загружена";
+        public bool CanChangeHighlight => ModelChoice.CanChange(_modelSwitching,_isExporting,IsPlaying,_framePump.IsPlaying);
+        private HighlightMode HlMode => (HighlightMode)_appliedHighlightMode;
+        partial void OnIsPlayingChanged(bool value) => OnPropertyChanged(nameof(CanChangeHighlight));
+        partial void OnExportInputsEnabledChanged(bool value) => OnPropertyChanged(nameof(CanChangeHighlight));
+        private void RestoreHighlight() {
+            _restoringHighlight=true;
+            HighlightModeIndex=_appliedHighlightMode;
+            _restoringHighlight=false;
+        }
         partial void OnHighlightModeIndexChanged(int value)
         {
-            _ = Task.Run(() => { lock (_processing) ApplyHighlightMode(); });
+            if(_restoringHighlight)return;
+            if(!CanChangeHighlight || value<0 || value>3) {
+                RestoreHighlight();
+                _logService?.Warn("Смена модели/подсветки: сначала Stop; дождись окончания экспорта/загрузки.");
+                return;
+            }
+            _ = ChangeHighlightAsync(value);
+        }
+        private async Task ChangeHighlightAsync(int mode)
+        {
+            _modelSwitching=true;OnPropertyChanged(nameof(CanChangeHighlight));
+            DetectorService? replacement=null;
+            try {
+                var choice=ChooseModel(mode!=0);
+                if(choice.Path==null)throw new InvalidOperationException(mode!=0
+                    ? "Не найдена seg-модель для контура/маски. Режим не изменён."
+                    : "В Assets не найдена ONNX-модель.");
+                bool changed=!string.Equals(choice.Path,_loadedModelPath,StringComparison.OrdinalIgnoreCase);
+                if(changed) {
+                    // Construct first. A failed load must not dispose the known-working session.
+                    replacement=await Task.Run(()=>CreateCheckedModel(choice,mode!=0));
+                }
+                lock(_processing) {
+                    if(changed) {
+                        var old=_detectorService;
+                        _detectorService=replacement!;replacement=null;_loadedModelPath=choice.Path;
+                        old?.Dispose();
+                        // A model boundary is a new analysis epoch, never extra identity evidence.
+                        _sourceVersion++;_sessionVersion++;_selectionRevision++;
+                        while(_manualTrackAnchors.TryDequeue(out _)) { }
+                        _tracker.Reset();_trackerSourceVersion=_sourceVersion;_lastDetectedIndex=-1;
+                        _roiSchedule.Reset();EndSelectionCorrection(false);
+                        lock(_selLock) {_selection.Clear();_autoRequests.Clear();_exportTimeline.Clear();}
+                        lock(_cacheLock) {
+                            _allCurrent=new();_cachedFrame?.Dispose();_cachedFrame=null;
+                            _lastPreviewFrameIndex=0;_lastPreviewSourceSeconds=0;
+                        }
+                        CurrentFrameIndex=0;PreviewImage=null;_lastListUpdate=0;
+                        _previewCandidates=new();Detections.Clear();SessionDetections.Clear();
+                        SelectedCount=0;ActiveTracksCount=0;_sessionDropped=0;_sessionOverflowLogged=false;
+                        _exportMarks.Clear();UpdateMarksUi();UpdateTrackingInfo();
+                        if(_tlHits.Length>0)Array.Clear(_tlHits,0,_tlHits.Length);
+                        HasTimeline=false;TimelineChanged?.Invoke();
+                        _logService.Warn("Модель изменена: S, история анализа и отметки экспорта очищены. Выбери объект заново; начни сравнение с начала ролика.");
+                    }
+                    _appliedHighlightMode=mode;
+                    _detectorService!.BuildMasks=mode!=0;
+                    _roiSchedule.Reset();
+                    DescribeModel(choice.SegFallback);
+                }
+                // No inference or model recreation on simple repaint. A new preview uses new weights.
+                if(changed)ShowPreviewForSelected();else ReanalyseCurrentFrame();
+            }
+            catch(Exception ex) {
+                RestoreHighlight();
+                _logService.Error("Не удалось применить модель/подсветку: "+ex.Message);
+            }
+            finally {
+                replacement?.Dispose();_modelSwitching=false;OnPropertyChanged(nameof(CanChangeHighlight));
+            }
         }
         partial void OnConfidenceThresholdChanged(float value) => ReanalyseCurrentFrame();
         partial void OnNmsThresholdChanged(float value) => ReanalyseCurrentFrame();
@@ -371,97 +442,47 @@ namespace ObjectDetectTrackApp.ViewModels
             ReanalyseCurrentFrame();
         }
 
-        /// <summary>Согласовать режим подсветки с моделью: для контуров/маски нужна
-        /// seg-модель — при её отсутствии пробуем подхватить *seg*.onnx из Assets,
-        /// не нашли — честно откатываемся на боксы с предупреждением.</summary>
-        private void ApplyHighlightMode()
+        private void RestoreHighlightMaskPolicy()
         {
-            if(_isExporting) return; // never swap the model or mask policy during an export
-            _roiSchedule.Reset();
-            var d = _detectorService;
-            if (d == null) return;
-            if (HighlightModeIndex == 0) { d.BuildMasks = false; RefreshCurrentFrame(); return; }
-
-            if (!d.IsSegModel && !TrySwitchToSegModel())
-            {
-                _logService.Warn("Режим требует seg-модель: положите yolov8n-seg.onnx в Assets\\ — возвращаю боксы");
-                HighlightModeIndex = 0;
-                return;
-            }
-            _detectorService.BuildMasks = true;
-            ReanalyseCurrentFrame();
-            _logService.Info("Подсветка: " + new[] { "боксы", "контур", "боксы+контур", "маска+контур" }[HighlightModeIndex]);
+            if(_detectorService!=null) _detectorService.BuildMasks=(int)HlMode!=0;
         }
-
-        private bool TrySwitchToSegModel()
+        private ModelChoice.Choice ChooseModel(bool masks)
         {
-            try
-            {
-                string assetsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Assets");
-                if (!Directory.Exists(assetsDir)) return false;
-
-                var seg = Directory.GetFiles(assetsDir, "*.onnx")
-                    .Where(f => Path.GetFileName(f).ToLowerInvariant().Contains("seg"))
-                    .OrderByDescending(f => Path.GetFileName(f).ToLowerInvariant().Contains("yolov8") ? 1 : 0)
-                    .FirstOrDefault();
-                if (seg == null) return false;
-
-                _detectorService?.Dispose();
-                _detectorService = new DetectorService(seg, _logService);
-                _logService.Info($"Модель: {Path.GetFileName(seg)} (переключение под сегментацию)");
-                return true;
-            }
-            catch (Exception ex)
-            {
-                _logService.Error($"Не удалось загрузить seg-модель: {ex.Message}");
-                return false;
-            }
+            string assets=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Assets");
+            return ModelChoice.Find(Directory.Exists(assets) ? Directory.GetFiles(assets,"*") : Array.Empty<string>(),masks);
         }
-
+        private DetectorService CreateCheckedModel(ModelChoice.Choice choice,bool masks)
+        {
+            var candidate=new DetectorService(choice.Path ?? throw new InvalidOperationException("Модель не выбрана."),_logService);
+            if(((masks || choice.SegFallback) && !candidate.IsSegModel) || (!masks && !choice.SegFallback && candidate.IsSegModel)) {
+                candidate.Dispose();
+                throw new InvalidOperationException("Тип выходов ONNX не соответствует имени/режиму модели. Проверь файлы в Assets.");
+            }
+            return candidate;
+        }
+        private void DescribeModel(bool fallback)
+        {
+            string kind=_detectorService.IsSegModel ? "seg" : "detector";
+            ActiveModelInfo=$"Модель: {Path.GetFileName(_loadedModelPath)} · {kind}"+
+                (fallback ? " · резерв для боксов" : "");
+            _logService.Info(ActiveModelInfo);
+            if(fallback)_logService.Warn("Обычная модель отсутствует: боксы обрабатывает seg-модель. Это другие обнаружения и не эквивалент yolov8n.onnx.");
+        }
         private void InitializeDetector()
         {
-            try
-            {
-                // Ищем любую .onnx в Assets\: приоритет yolov8 -> yolo11 -> yolov5 -> первая попавшаяся.
-                string assetsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Assets");
-                string modelPath = null;
-
-                if (Directory.Exists(assetsDir))
-                {
-                    var onnx = new List<string>(Directory.GetFiles(assetsDir, "*.onnx"));
-                    onnx.Sort();
-
-                    modelPath = FindBy(onnx, "yolov8")
-                             ?? FindBy(onnx, "yolo11")
-                             ?? FindBy(onnx, "yolov5")
-                             ?? FindBy(onnx, "yolo")
-                             ?? (onnx.Count > 0 ? onnx[0] : null);
-                }
-
-                static string FindBy(List<string> files, string key)
-                    => files.Find(f => Path.GetFileName(f).ToLowerInvariant().Contains(key));
-
-                if (modelPath == null)
-                {
-                    _logService.Warn("Модель не найдена: положите yolov8n.onnx (или yolov5n.onnx) в Detector\\Assets\\");
-                    _logService.Warn("Экспорт: yolo export model=yolov8n.pt format=onnx imgsz=640");
-                    return;
-                }
-
-                _logService.Info($"Модель: {Path.GetFileName(modelPath)}");
-
-                _detectorService = new DetectorService(modelPath, _logService);
-                ApplyHighlightMode();
-                _logService.Info("✓ GridHound initialized successfully");
+            try {
+                var choice=ChooseModel(false);
+                if(choice.Path==null) {_logService.Warn("Модель не найдена: добавь yolov8n.onnx в Assets.");return;}
+                _detectorService=CreateCheckedModel(choice,false);
+                _loadedModelPath=choice.Path;_appliedHighlightMode=0;
+                _detectorService.BuildMasks=false;DescribeModel(choice.SegFallback);
             }
-            catch (Exception ex)
-            {
-                _logService.Error($"GridHound init failed: {ex.Message}");
-            }
+            catch(Exception ex) {_logService.Error("Ошибка загрузки модели: "+ex.Message);}
         }
 
         private async Task PlayAsync()
         {
+            if(_modelSwitching) { _logService.Warn("Дождись загрузки модели"); return; }
             if(_isExporting) { _logService.Warn("Дождись завершения экспорта"); return; }
             var source = SourcesViewModel.SelectedSource;
             if (source == null)
@@ -579,6 +600,7 @@ namespace ObjectDetectTrackApp.ViewModels
             _pumpAlive = false;
             ActiveTracksCount = 0;
             IsPlaying = false;
+            OnPropertyChanged(nameof(CanChangeHighlight));
             StatusText = "Stopped";
         }
 
@@ -983,6 +1005,7 @@ namespace ObjectDetectTrackApp.ViewModels
             if(version!=_sourceVersion || session!=_sessionVersion) return;
             _isRecording=false; _pumpAlive=false; IsPlaying=false;
             RefreshCurrentFrame(); StatusText="Playback finished";
+            OnPropertyChanged(nameof(CanChangeHighlight));
             Application.Current.Dispatcher.BeginInvoke(new Action(()=>
                 _logService.Info($"Результаты сохранены в сессии: {SessionDetections.Count} детекций")));
         }
@@ -1249,7 +1272,7 @@ namespace ObjectDetectTrackApp.ViewModels
 
                         var manifest=new {analysis_mode="full_reanalysis", source=src.FilePath,
                             saved_files=saved, marked_frames=wanted, selection_actions=selected.Describe(),
-                            settings=new {settings.Tracking,settings.PersonOnly,settings.Confidence,settings.Low,settings.Nms,settings.Active,settings.Roi,settings.RoiEveryFrame},
+                            settings=new {settings.Tracking,settings.PersonOnly,settings.Confidence,settings.Low,settings.Nms,settings.Active,settings.Roi,settings.RoiEveryFrame,settings.Model},
                             note="Selected periods only if selection history exists. Marked frames are saved even without accepted detections. Not identical to view observations."};
                         File.WriteAllText(Path.Combine(folder,baseName+"_frames.metadata.json"),
                             System.Text.Json.JsonSerializer.Serialize(manifest,new System.Text.Json.JsonSerializerOptions {WriteIndented=true}),new UTF8Encoding(false));
@@ -1270,7 +1293,7 @@ namespace ObjectDetectTrackApp.ViewModels
             {
                 _isExporting = false;
                 ExportInputsEnabled=true;
-                _ = Task.Run(()=> {lock(_processing) ApplyHighlightMode();});
+                _ = Task.Run(()=> {lock(_processing) RestoreHighlightMaskPolicy();});
             }
         }
 
@@ -1332,7 +1355,7 @@ namespace ObjectDetectTrackApp.ViewModels
             {
                 _isExporting = false;
                 ExportInputsEnabled=true;
-                _ = Task.Run(()=> {lock(_processing) ApplyHighlightMode();});
+                _ = Task.Run(()=> {lock(_processing) RestoreHighlightMaskPolicy();});
             }
         }
 
@@ -1438,7 +1461,7 @@ namespace ObjectDetectTrackApp.ViewModels
                 catch { }
                 var manifest=new { analysis_mode="full_reanalysis", source=srcPath,
                     first_source_frame=0, frames_written=written, output_fps=fss.ExactFps, audio_included=false, selection_actions=selExport.Describe(),
-                    settings=new {settings.Tracking,settings.PersonOnly,settings.Confidence,settings.Low,settings.Nms,settings.Active,settings.Roi,settings.RoiEveryFrame},
+                    settings=new {settings.Tracking,settings.PersonOnly,settings.Confidence,settings.Low,settings.Nms,settings.Active,settings.Roi,settings.RoiEveryFrame,settings.Model},
                     note="Constant frame rate output. Selection actions replayed at original frame indices; not identical to view observations." };
                 File.WriteAllText(outPath+".metadata.json",System.Text.Json.JsonSerializer.Serialize(manifest,
                     new System.Text.Json.JsonSerializerOptions {WriteIndented=true}),new UTF8Encoding(false));
