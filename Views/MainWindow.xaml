@@ -373,12 +373,17 @@
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="Highlight:" Foreground="White" FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                        <ComboBox Grid.Column="1" Style="{StaticResource TerminalComboStyle}" SelectedIndex="{Binding HighlightModeIndex}">
+                        <StackPanel Grid.Column="1">
+                        <ComboBox Style="{StaticResource TerminalComboStyle}" SelectedIndex="{Binding HighlightModeIndex}" IsEnabled="{Binding CanChangeHighlight}"
+                                  ToolTip="Менять после Stop. Боксы: обычная модель; контуры/маски: seg. Смена модели очищает S, историю и отметки экспорта.">
                             <ComboBoxItem Content="Боксы"/>
                             <ComboBoxItem Content="Контур"/>
                             <ComboBoxItem Content="Боксы + контур"/>
                             <ComboBoxItem Content="Маска + контур"/>
                         </ComboBox>
+                        <TextBlock Text="{Binding ActiveModelInfo}" Foreground="#BBBBBB" FontFamily="Consolas" FontSize="9" Margin="0,5,0,0" TextWrapping="Wrap"
+                                   ToolTip="Фактически загруженная модель. Режим подсветки Боксы сам по себе не означает seg или detector; смотри имя здесь."/>
+                        </StackPanel>
                     </Grid>
                     </StackPanel>
 

@@ -48,10 +48,73 @@ internal sealed class EasterEggWindow : Window
         form.Children.Add(_phrase);
         _submit=MakeButton("ENTER"); _submit.Margin=new Thickness(0,12,0,0);
         _submit.IsDefault=true; _submit.Click += async (_,_) => await VerifyAsync();
-        form.Children.Add(_submit); form.Children.Add(_message); _body.Children.Add(form);
+        form.Children.Add(_submit);
+        var setup=MakeButton("НАСТРОИТЬ / СМЕНИТЬ ФРАЗУ");setup.Margin=new Thickness(0,8,0,0);
+        setup.Click+=(_,_)=>ShowSetup();form.Children.Add(setup);
+        form.Children.Add(_message); _body.Children.Add(form);
+        Height=310;
         PreviewKeyDown += (_,e) => { if(e.Key==Key.Escape) { e.Handled=true; Close(); } };
-        Loaded += (_,_) => _phrase.Focus();
+        Loaded += (_,_) => {
+            if(EasterEggVerifier.State==LocalPhraseStore.StoreState.Missing) ShowSetup();
+            else {
+                if(EasterEggVerifier.State==LocalPhraseStore.StoreState.Invalid)
+                    _message.Text="Локальная настройка повреждена или недоступна. Открыть не удалось.";
+                _phrase.Focus();
+            }
+        };
         Closed += (_,_) => { _closed=true; _phrase.Clear(); };
+    }
+
+    private void ShowSetup()
+    {
+        if(_busy || _closed)return;
+        _phrase.Clear();_body.Children.Clear();Width=500;Height=560;
+        var form=new StackPanel {Margin=new Thickness(20)};
+        _body.Children.Add(new ScrollViewer {Content=form,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+        var state=EasterEggVerifier.State;
+        var info=new TextBlock {TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12),
+            Text="Локальная персональная метка, не защита доступа. Фраза не отправляется в сеть. Соль и хеш сохраняются в %LOCALAPPDATA%\\GridHound, вне проекта."};
+        form.Children.Add(info);
+        if(state==LocalPhraseStore.StoreState.Invalid) {
+            form.Children.Add(new TextBlock {TextWrapping=TextWrapping.Wrap,
+                Text="Файл personal-phrase.json повреждён или недоступен. Автоматическая перезапись отключена. Закрой приложение и проверь файл в %LOCALAPPDATA%\\GridHound. Для намеренного сброса перемести его в резервную папку и открой окно снова."});
+            return;
+        }
+        var current=new PasswordBox {MaxLength=256,FontSize=18,Padding=new Thickness(8)};
+        if(state==LocalPhraseStore.StoreState.Ready) {
+            form.Children.Add(new TextBlock {Text="Текущая фраза",Margin=new Thickness(0,0,0,4)});
+            form.Children.Add(current);
+        }
+        var phrase=new PasswordBox {MaxLength=256,FontSize=18,Padding=new Thickness(8)};
+        var repeat=new PasswordBox {MaxLength=256,FontSize=18,Padding=new Thickness(8)};
+        form.Children.Add(new TextBlock {Text="Новая фраза (8–256 символов)",Margin=new Thickness(0,12,0,4)});
+        form.Children.Add(phrase);
+        form.Children.Add(new TextBlock {Text="Повтори новую фразу",Margin=new Thickness(0,12,0,4)});
+        form.Children.Add(repeat);
+        var message=new TextBlock {TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,0)};
+        var save=MakeButton("СОХРАНИТЬ ЛОКАЛЬНО");save.Margin=new Thickness(0,14,0,0);save.IsDefault=true;
+        save.Click+=async (_,_)=> {
+            if(_busy || _closed)return;
+            _busy=true;save.IsEnabled=false;current.IsEnabled=phrase.IsEnabled=repeat.IsEnabled=false;
+            string a=phrase.Password,b=repeat.Password,c=current.Password;
+            phrase.Clear();repeat.Clear();current.Clear();
+            bool ok=false;
+            try {await Task.Run(()=>EasterEggVerifier.Save(a,b,c));ok=true;}
+            catch(ArgumentException) {message.Text="Нужны 8–256 символов и совпадающий повтор. Поля очищены.";}
+            catch(InvalidOperationException ex) {message.Text=ex.Message+" Поля очищены.";}
+            catch(Exception) {message.Text="Не удалось сохранить локальную настройку. Проверь доступ к папке. Поля очищены.";}
+            finally {a=b=c=string.Empty;_busy=false;}
+            if(_closed)return;
+            if(ok) {
+                message.Text="Сохранено локально. Закрой окно и нажми Ctrl+Alt+Y для ввода фразы.";
+                // Close/reopen avoids carrying an old configuration state into another save.
+                return;
+            }
+            save.IsEnabled=true;current.IsEnabled=phrase.IsEnabled=repeat.IsEnabled=true;phrase.Focus();
+        };
+        form.Children.Add(save);form.Children.Add(message);
+        Closed+=(_,_)=>{current.Clear();phrase.Clear();repeat.Clear();};
+        phrase.Focus();
     }
 
     private static Button MakeButton(string text)
