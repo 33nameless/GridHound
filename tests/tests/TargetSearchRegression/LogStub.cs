@@ -1,1 +1,0 @@
-namespace ObjectDetectTrackApp.Services { public class LogService { } }
