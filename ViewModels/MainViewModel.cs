@@ -56,6 +56,20 @@ namespace ObjectDetectTrackApp.ViewModels
         {
             lock(_selLock) _exportTimeline.Record(frame,_selection);
         }
+        /// <summary>UI-only workspace switch. No inference, source reset or automatic resume.</summary>
+        public bool TryEnterRemovalMock(out string reason)
+        {
+            reason = string.Empty;
+            if (_isExporting || _modelSwitching)
+            {
+                reason = "Дождись завершения экспорта или загрузки модели перед сменой режима.";
+                return false;
+            }
+            // PauseCommand toggles: never call it if already paused.
+            if (_framePump.IsPlaying && !_framePump.IsPaused) PauseCommand.Execute(null);
+            return true;
+        }
+
         private const int MaxSessionItems = 20000;   // защита от раздувания памяти на длинном видео
 
         private readonly object _processing = new();
