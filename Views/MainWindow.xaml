@@ -13,6 +13,31 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/Resources/TerminalTheme.xaml"/>
             </ResourceDictionary.MergedDictionaries>
+            <Style x:Key="WorkspaceTabStyle" TargetType="RadioButton">
+                <Setter Property="FontFamily" Value="Consolas"/>
+                <Setter Property="FontSize" Value="12"/>
+                <Setter Property="Foreground" Value="#AAAAAA"/>
+                <Setter Property="Padding" Value="14,10"/>
+                <Setter Property="Cursor" Value="Hand"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="RadioButton">
+                            <Border x:Name="TabBorder" BorderBrush="#333333" BorderThickness="1,1,1,2" Background="#080808" Margin="0,0,4,0" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter Property="Foreground" Value="#00FF00"/>
+                                    <Setter TargetName="TabBorder" Property="BorderBrush" Value="#00FF00"/>
+                                </Trigger>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="TabBorder" Property="Background" Value="#182018"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
             <!-- No transparency or custom DragMove: WindowChrome retains native caption behaviour. -->
             <Style x:Key="CaptionButtonStyle" TargetType="Button">
                 <Setter Property="Width" Value="100"/>
@@ -103,27 +128,44 @@
                 </StackPanel>
             </Grid>
         </Border>
-    <Grid>
+        <!-- Shared compact status above the workspace tabs. No processing logic here. -->
+        <Border DockPanel.Dock="Top" Background="#080808" BorderBrush="#333333"
+                BorderThickness="0,0,0,1" Margin="4,0,4,0" Padding="8,5">
+            <Grid TextElement.FontFamily="Consolas" TextElement.FontSize="11">
+                <Grid Visibility="{Binding Visibility, ElementName=AnalysisWorkspace}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding StatusText}" ToolTip="{Binding StatusText}" Foreground="#CCCCCC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding Resolution}" Foreground="#AAAAAA" Margin="20,0,0,0" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="2" Text="{Binding ActiveTracksCount, StringFormat='Active Tracks: {0}'}" Foreground="#00FF00" Margin="20,0,0,0" VerticalAlignment="Center"/>
+                </Grid>
+                <Grid Visibility="{Binding Visibility, ElementName=RemovalWorkspace}"
+                      DataContext="{Binding Model, ElementName=RemovalWorkspace}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding ModuleStatus, StringFormat='МАКЕТ · {0}'}" ToolTip="{Binding ModuleStatus}" Foreground="#CCCCCC" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    <TextBlock Grid.Column="1" Text="{Binding TimeLabel}" ToolTip="{Binding TimeLabel}" Foreground="#AAAAAA" Margin="20,0,0,0" MaxWidth="420" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </Grid>
+            </Grid>
+        </Border>
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#080808" Margin="8,4,4,0">
+            <RadioButton x:Name="AnalysisTab" Content="АНАЛИЗ И СОПРОВОЖДЕНИЕ" GroupName="Workspace" IsChecked="True"
+                         Style="{StaticResource WorkspaceTabStyle}" Checked="AnalysisTab_Checked"/>
+            <RadioButton x:Name="RemovalTab" Content="УДАЛЕНИЕ ОБЪЕКТОВ" GroupName="Workspace"
+                         Style="{StaticResource WorkspaceTabStyle}" Checked="RemovalTab_Checked"/>
+        </StackPanel>
+        <Grid>
+        <Grid x:Name="AnalysisWorkspace">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-
-        <!-- STATUS BAR -->
-        <Border Grid.Row="0" Background="#333333" Padding="8,4">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-
-                <TextBlock Grid.Column="0" Text="{Binding StatusText}" Foreground="White" FontFamily="Consolas" FontSize="11"/>
-                <TextBlock Grid.Column="1" Text="{Binding Resolution}" Foreground="White" FontFamily="Consolas" FontSize="11" Margin="20,0,0,0"/>
-                <TextBlock Grid.Column="2" Text="{Binding ActiveTracksCount, StringFormat='Active Tracks: {0}'}" Foreground="#00FF00" FontFamily="Consolas" FontSize="11" Margin="20,0,0,0"/>
-            </Grid>
-        </Border>
 
         <!-- MAIN CONTENT -->
         <Grid Grid.Row="1" Margin="4" Grid.RowSpan="2">
@@ -460,6 +502,8 @@
             </Grid>
 
         <!-- BOTTOM: лог — компактный блок слева внизу (не растянут), CONTROLS справа -->
+        </Grid>
+            <local:RemovalMockView x:Name="RemovalWorkspace" Visibility="Collapsed"/>
         </Grid>
     </DockPanel>
     </Border>

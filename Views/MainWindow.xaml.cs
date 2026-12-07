@@ -24,6 +24,7 @@ namespace ObjectDetectTrackApp
         public MainWindow()
         {
             InitializeComponent();
+            _analysisEscapeBinding = InputBindings.OfType<KeyBinding>().FirstOrDefault(b => b.Key == Key.Escape);
             var easterEggCommand = new RoutedUICommand();
             InputBindings.Add(new KeyBinding(easterEggCommand, Key.Y, ModifierKeys.Control | ModifierKeys.Alt));
             CommandBindings.Add(new CommandBinding(easterEggCommand, (_, e) =>
@@ -42,6 +43,34 @@ namespace ObjectDetectTrackApp
                     Tl.Hits = vm.GetTimelineHitsSnapshot();
                 }));
             }
+        }
+
+        private KeyBinding? _analysisEscapeBinding;
+
+        private void AnalysisTab_Checked(object sender, RoutedEventArgs e)
+        {
+            // Checked can run inside InitializeComponent before the workspaces exist.
+            if (AnalysisWorkspace == null || RemovalWorkspace == null) return;
+            AnalysisWorkspace.Visibility = Visibility.Visible;
+            RemovalWorkspace.Visibility = Visibility.Collapsed;
+            if (_analysisEscapeBinding != null && !InputBindings.Contains(_analysisEscapeBinding))
+                InputBindings.Add(_analysisEscapeBinding);
+        }
+
+        private void RemovalTab_Checked(object sender, RoutedEventArgs e)
+        {
+            if (AnalysisWorkspace == null || RemovalWorkspace == null) return;
+            if (DataContext is MainViewModel vm && !vm.TryEnterRemovalMock(out var reason))
+            {
+                AnalysisTab.IsChecked = true;
+                MessageBox.Show(this, reason, "GridHound", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (_analysisEscapeBinding != null) InputBindings.Remove(_analysisEscapeBinding);
+            AnalysisWorkspace.Visibility = Visibility.Collapsed;
+            RemovalWorkspace.Visibility = Visibility.Visible;
+            // Playback is intentionally NOT resumed on returning to analysis.
+            RemovalWorkspace.Focus();
         }
 
         // WindowChrome handles caption dragging, double-click and resize hit testing.
