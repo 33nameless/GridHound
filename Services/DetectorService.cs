@@ -228,6 +228,28 @@ namespace ObjectDetectTrackApp.Services
             }
         }
 
+        // Crop observations still pass through the existing tracker and SelectionLogic.
+        // A crop is a search proposal, never a direct S/TrackId assignment.
+        public List<Detection> DetectTargetCrops(Mat frame,List<Detection> full,
+            TargetSearchPolicy.Proposal[] proposals,float confidence,float nms)
+        {
+            var extra=new List<Detection>();
+            foreach(var proposal in proposals.Take(1)) {
+                var r=proposal.Region;
+                if(r.X<0 || r.Y<0 || r.Width<=0 || r.Height<=0 ||
+                    r.X+(long)r.Width>frame.Width || r.Y+(long)r.Height>frame.Height)continue;
+                try {
+                    using var crop=new Mat(frame,new Rect(r.X,r.Y,r.Width,r.Height));
+                    var local=Detect(crop,confidence,nms);
+                    extra.AddRange(RoiPolicy.MapCrop(local,r,frame.Width,frame.Height)
+                        .Where(d=>d.ClassName==proposal.ClassName));
+                } catch(Exception ex) {
+                    _logService?.Warn("Целевой поиск пропущен: "+ex.Message);
+                }
+            }
+            return extra.Count==0 ? full : TargetSearchPolicy.Merge(full,extra,nms);
+        }
+
         private void AttachMaskPolygons(float[] out0, int[] dims0, float[] proto, int[] protoDims,
                                         List<Detection> dets, float scale, int padX, int padY, int fw, int fh)
         {

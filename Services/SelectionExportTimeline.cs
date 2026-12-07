@@ -35,6 +35,27 @@ namespace ObjectDetectTrackApp.Services
                 }).ToArray()
             }).ToArray();
             internal Replay(List<(int Frame,List<SelectionItem> Items)> events) { _events=events; }
+            // Non-mutating look-ahead. Never consume actions before Select(), which needs
+            // the changed anchors to rebind against this frame's real observations.
+            public List<SelectionItem> SearchItems(int frame)
+            {
+                var result=Items.Select(i=>i.Clone()).ToList();
+                for(int n=_cursor;n<_events.Count && _events[n].Frame<=frame;n++) {
+                    var action=_events[n];
+                    result.RemoveAll(i=>!action.Items.Any(j=>j.Key==i.Key));
+                    foreach(var saved in action.Items) {
+                        var prior=result.FirstOrDefault(i=>i.Key==saved.Key);
+                        if(prior!=null && prior.AnchorFrame==saved.AnchorFrame &&
+                            prior.AnchorX==saved.AnchorX && prior.AnchorY==saved.AnchorY &&
+                            prior.AnchorW==saved.AnchorW && prior.AnchorH==saved.AnchorH &&
+                            ReferenceEquals(prior.Appearance,saved.Appearance))continue;
+                        if(prior!=null)result.Remove(prior);
+                        var copy=saved.Clone();ResetForReplay(copy);result.Add(copy);
+                    }
+                }
+                return result;
+            }
+
             public List<Detection> Select(List<Detection> all,int frame,double sourceSeconds,bool active,Action<Detection>? reanchor=null)
             {
                 foreach(var d in all) d.FrameIndex=frame;
